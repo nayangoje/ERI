@@ -9,7 +9,7 @@ function errorHandler(error, req, res, next) {
     if (error.status && error.status >= 400 && error.status < 500) {
         return res.status(error.status).json({ message: error.message });
     }
-    console.error(error);
+    console.error(JSON.stringify({ event: "http.error", method: req.method, code: error.code }));
     res.status(500).json({ message: "Internal server error" });
 }
 

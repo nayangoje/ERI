@@ -1,20 +1,33 @@
+const fs = require("node:fs/promises");
+const path = require("node:path");
 const pool = require("./database");
-const fs = require("fs");
-const path = require("path");
+const { transaction } = require("../services/audit");
 
-const schemaPath = path.join(__dirname, "../../database/schema.sql");
-const schema = fs.readFileSync(schemaPath, "utf8");
+async function migrate() {
+    const database = path.join(__dirname, "../../database");
+    const migrations = ["schema.sql", ...(await fs.readdir(path.join(database, "migrations")))
+        .filter(file => /^\d+_.*\.sql$/.test(file))
+        .sort()
+        .map(file => path.join("migrations", file))];
+    await transaction(async client => {
+        await client.query("SELECT pg_advisory_xact_lock($1)", [581603202]);
+        await client.query("CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)");
+        const applied = new Set((await client.query("SELECT name FROM schema_migrations")).rows.map(row => row.name));
+        for (const file of migrations) {
+            const name = path.basename(file);
+            if (applied.has(name)) continue;
+            await client.query(await fs.readFile(path.join(database, file), "utf8"));
+            await client.query("INSERT INTO schema_migrations (name) VALUES ($1)", [name]);
+        }
+    });
+}
 
-const setupDatabase = async () => {
-    try {
-        await pool.query(schema);
-        console.log("Database tables created successfully.");
-    } catch (error) {
-        console.error("Database setup failed:", error);
-        process.exitCode = 1;
-    } finally {
-        await pool.end();
-    }
-};
+if (require.main === module) {
+    migrate().then(() => console.log("Database migrations complete"))
+        .catch(error => {
+            console.error("Database migration failed:", error.message);
+            process.exitCode = 1;
+        }).finally(() => pool.end());
+}
 
-setupDatabase();
+module.exports = migrate;
