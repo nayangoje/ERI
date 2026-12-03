@@ -1,0 +1,28 @@
+services:
+  api:
+    environment:
+      NODE_ENV: production
+  worker:
+    environment:
+      NODE_ENV: production
+      MQTT_URL: ${MQTT_URL:?Set the Group 4 TLS broker URL}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:?Set a unique staging MQTT client ID}
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?Set the staging DNS hostname}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  caddy_data:
+  caddy_config:

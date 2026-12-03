@@ -1,0 +1,28 @@
+name: Backend integration
+on: [push, pull_request]
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_USER: eri
+      POSTGRES_PASSWORD: ci-postgres
+      POSTGRES_DB: eri
+      PGUSER: eri
+      PGPASSWORD: ci-postgres
+      PGDATABASE: eri
+      JWT_SECRET: ci-only-integration-secret
+      ERI_TEST_OUTAGES: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm audit --omit=dev
+      - run: docker compose up --build --wait
+      - run: npm test
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v

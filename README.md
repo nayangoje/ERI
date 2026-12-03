@@ -1,61 +1,29 @@
 # ERI connected vehicle backend
 
-ERI is the cloud backend for the Elespa HEV connected vehicle platform (CSE-IOT-05). It is intended to receive vehicle telemetry over MQTT, store it in PostgreSQL, and provide authenticated REST APIs to applications.
+ERI is the CSE-IOT-05 backend for Elespa HEV. It manages users, vehicles and device assignments, stores vehicle events delivered over MQTT, and exposes authenticated JSON APIs for client applications.
 
-## Current functionality
+## Run locally
 
-The Node.js/Express API supports user registration and login, JWT verification, a current-user endpoint, and vehicle registration, listing, lookup, and updates. Passwords are hashed with bcrypt. Users see and update their own vehicles; users with the database role `admin` can access all vehicles. Registration always creates a `user`; there is no API for promoting users.
+Use Docker Desktop or Docker Engine with Compose. Node.js 22 is needed for the fixture publisher and integration tests.
 
-The PostgreSQL schema is in `database/schema.sql`. Docker Compose runs the API and PostgreSQL. The service directories and MQTT configuration are planning placeholders; the running API is at the repository root.
+1. Copy `.env.example` to `.env`. Replace the example JWT secret and both example database passwords. Use the same password in `POSTGRES_PASSWORD` and `PGPASSWORD` for local tools. Keep the existing credentials if the database volume already exists.
+2. Run `docker compose up --build -d --wait`. The API, PostgreSQL, and local Mosquitto ports are bound to loopback. Migrations run automatically and preserve the existing schema and records.
+3. Open Swagger UI at <http://localhost:3000/docs>. Use `/health` for API liveness, `/ready` for database readiness, and `/status` for MQTT connection status, most recent insert time, and worker counters. The status counters reset when the worker restarts.
 
-Telemetry ingestion, historical telemetry storage and retrieval, OpenAPI documentation, and full audit logging remain to be built. The telemetry packet schema and MQTT broker details need to be agreed with the other project groups. Frontends and AI inference are outside the SRS scope. See [PROJECT_PLAN.md](PROJECT_PLAN.md) for the execution plan.
+For a native Node API and worker, start only the Compose `db` and `broker` services, run `npm ci`, then `npm run migrate`. Start `npm start` and `npm run worker` in separate terminals.
 
-## Start with Docker
+## Try the complete flow
 
-1. Copy `.env.example` to `.env`. Set `JWT_SECRET` to a long random value and replace the example database password. Keep `PGPASSWORD` and `POSTGRES_PASSWORD` identical for local Node access.
-2. Run `docker compose up --build`.
-3. The API is available at `http://localhost:3000` (or the `PORT` in `.env`). PostgreSQL is available on localhost port 5432.
+1. In Swagger UI, register a regular account with `POST /auth/register`. Log in and use the returned JWT in the **Authorize** dialog. `GET /users/me` returns the current user. JWTs default to one hour. Logging out clears the browser cookie. A bearer token expires independently.
+2. Register a vehicle with `POST /vehicles`. For example, send `{"vin":"VEHICLE-001","name":"Demo vehicle"}`.
+3. Register a separate account for the admin. Promote it from the terminal with `docker compose exec api npm run admin:bootstrap -- admin@example.test`. Log into that account, then send `{"deviceId":"demo-device"}` to `PUT /admin/vehicles/{id}/device` using the registered vehicle ID. A vehicle and device each have one assignment. Repeating the same assignment is safe. Conflicting assignments return `409`.
+4. On the host, run `npm ci` and `npm run demo:publish -- demo-device`. It publishes simulated telemetry, a diagnostic, device status, and a heartbeat through the local broker.
+5. As the owner, read `GET /vehicles/{id}/telemetry`, `/diagnostics`, and `/status`. The telemetry result includes the simulated flag and a speed conversion from 10 m/s to 36 km/h. An unrelated user receives `404`. Admins can inspect any vehicle and activate or deactivate regular accounts.
 
-The schema runs automatically when PostgreSQL creates a **new** volume. For an existing database, apply the schema using `node src/config/setupDatabase.js` with the matching local PostgreSQL settings and dependencies installed. The schema is additive and does not migrate existing table definitions. Existing installations must resolve case-insensitive duplicate user emails before creating the new unique index. Back up existing data before schema changes.
+The OpenAPI definition at `/openapi.json` lists the routes and schemas. History uses an inclusive `from` and exclusive `to` in UTC, an optional `type`, and a `limit` of 1–100 (default 50). Pass the previous page’s `nextCursor` along with the same filters. Newest events come first.
 
-Compose uses the local PostgreSQL container and deliberately overrides `DATABASE_URL` and `DB_SSL` for the API container. Its configuration is for local development; deploy with appropriate secrets, networking and HTTPS. The named database volume persists across container restarts.
+## Verify and deploy
 
-## Run Node locally
+Run `npm test` with a local Compose stack and the same PostgreSQL settings. Tests create and retain uniquely named test accounts and vehicle events. Use a disposable local database. Set `ERI_TEST_OUTAGES=1` to include PostgreSQL and worker interruption plus broker restart. This option stops and restarts services in the current Compose project. CI runs the same integration suite.
 
-Install Node.js and dependencies with `npm install`, configure `.env`, then run `node src/config/setupDatabase.js` and `npm start` (or `npm run dev`). Configure `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` and `PGDATABASE`, or set `DATABASE_URL` for an external server. Set `DB_SSL=true` for a PostgreSQL server with a trusted TLS certificate; the default local Compose database uses `DB_SSL=false`.
-
-## REST endpoints
-
-All request and response bodies use JSON. `/health` reports that the API process is running; it does not check PostgreSQL.
-
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/health` | Process health |
-| POST | `/auth/register` | Register with `email`, `username`, and `password` |
-| POST | `/auth/login` | Log in with `email` and `password` |
-| POST | `/auth/logout` | Clear the login cookie |
-| GET | `/users/me` | Retrieve the authenticated user |
-| POST | `/vehicles` | Register a vehicle for the current user |
-| GET | `/vehicles` | List accessible vehicles |
-| GET | `/vehicles/:id` | Retrieve an accessible vehicle |
-| PATCH | `/vehicles/:id` | Update an accessible vehicle's `name`, `model`, or `status` |
-
-Registration requires a password of at least 8 characters and at most 72 UTF-8 bytes. Login returns a JWT as `token` and also sets an HTTP-only cookie. Send the token as `Authorization: Bearer <token>` or use the cookie on protected endpoints. `JWT_EXPIRES_IN` defaults to one hour; the cookie's maximum age is fixed at one hour. In production the cookie requires HTTPS. Logging out clears the cookie; issued JWTs remain valid until they expire.
-
-Example registration:
-
-```json
-{"email":"test@example.com","username":"testuser","password":"testpass123"}
-```
-
-Example vehicle registration:
-
-```json
-{"vin":"VEHICLE-001","name":"My vehicle","model":"Hybrid"}
-```
-
-The vehicle identifier is a unique, case-normalized string of up to 32 characters. `name` and `model` are optional; status defaults to `active` and may be changed to `inactive`. The exact mapping of this identifier to the MQTT device identity is still to be agreed.
-
-## Branch integration
-
-The `backend` branch supplied the original authentication application. `main` and `feature/auth` pointed to the same scaffold commit and contained no separate implementation. The integrated branch carries the backend history, restores that scaffold, and builds on it.
+See [MQTT contract](docs/mqtt.md) for the fixture envelope and Group 4 handoff. See [staging operations](docs/staging.md) for deployment, backup, rollback, and acceptance. The staging URL and real Group 4 integration require team infrastructure.
