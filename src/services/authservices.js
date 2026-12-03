@@ -1,111 +1,49 @@
 const pool = require("../config/database");
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
+const { httpError } = require("../utils/errors");
 
-
-const register = async (userData) => {
-
-    try {
-
-        const { email, username, password } = userData;
-
-        if (!email || !username || !password) {
-            throw new Error("Email, username and password are required");
-        }
-
-        const existingUser = await pool.query(
-            "SELECT id FROM users WHERE email = $1 OR username = $2",
-            [email, username]
-        );
-
-        if (existingUser.rows.length > 0) {
-            throw new Error("Email or username already exists");
-        }
-
-        const passwordHash = await bcrypt.hash(password, 10);
-
-        const result = await pool.query(
-            `INSERT INTO users
-            (email, username, password_hash)
-            VALUES ($1, $2, $3)
-            RETURNING id, email, username, role, is_active, created_at`,
-            [email, username, passwordHash]
-        );
-
-        return {
-            message: "User registered successfully",
-            user: result.rows[0]
-        };
-
-    } catch (error) {
-
-        throw error;
-
+function requiredText(value, name, maxLength) {
+    if (typeof value !== "string" || !value.trim() || value.trim().length > maxLength) {
+        throw httpError(400, `${name} is required and must be at most ${maxLength} characters`);
     }
-};
+    return value.trim();
+}
 
-
-const login = async (loginData) => {
-
-    try {
-
-        const { email, password } = loginData;
-
-        if (!email || !password) {
-            throw new Error("Email and password are required");
-        }
-
-        const result = await pool.query(
-            "SELECT * FROM users WHERE email = $1",
-            [email]
-        );
-
-        if (result.rows.length === 0) {
-            throw new Error("Invalid email or password");
-        }
-
-        const user = result.rows[0];
-
-        if (!user.is_active) {
-            throw new Error("User account is inactive");
-        }
-
-        const passwordMatch = await bcrypt.compare(
-            password,
-            user.password_hash
-        );
-
-        if (!passwordMatch) {
-            throw new Error("Invalid email or password");
-        }
-
-        // Create JWT
-        const token = jwt.sign(
-            {
-                userId: user.id,
-                email: user.email,
-                role: user.role
-            },
-            process.env.JWT_SECRET,
-            {
-                expiresIn: process.env.JWT_EXPIRES_IN || "1h"
-            }
-        );
-
-        return {
-            message: "Login successful",
-            token
-        };
-
-    } catch (error) {
-
-        throw error;
-
+async function register(data = {}) {
+    const email = requiredText(data.email, "Email", 255).toLowerCase();
+    const username = requiredText(data.username, "Username", 50);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw httpError(400, "Invalid email");
+    if (typeof data.password !== "string" || data.password.length < 8 || Buffer.byteLength(data.password, "utf8") > 72) {
+        throw httpError(400, "Password must be at least 8 characters and at most 72 UTF-8 bytes");
     }
-};
+    const hash = await bcrypt.hash(data.password, 10);
+    try {
+        const result = await pool.query(
+            `INSERT INTO users (email, username, password_hash) VALUES ($1, $2, $3)
+             RETURNING id, email, username, role, is_active, created_at`,
+            [email, username, hash]
+        );
+        return { message: "User registered successfully", user: result.rows[0] };
+    } catch (error) {
+        if (error.code === "23505") throw httpError(409, "Email or username already exists");
+        throw error;
+    }
+}
 
+async function login(data = {}) {
+    if (typeof data.email !== "string" || typeof data.password !== "string" ||
+        !data.email.trim() || !data.password || Buffer.byteLength(data.password, "utf8") > 72) {
+        throw httpError(400, "Email and password are required");
+    }
+    const result = await pool.query("SELECT * FROM users WHERE lower(email) = $1", [data.email.trim().toLowerCase()]);
+    const user = result.rows[0];
+    if (!user || !user.is_active || !(await bcrypt.compare(data.password, user.password_hash))) {
+        throw httpError(401, "Invalid email or password");
+    }
+    return jwt.sign({ userId: user.id }, process.env.JWT_SECRET, {
+        expiresIn: process.env.JWT_EXPIRES_IN || "1h"
+    });
+}
 
-module.exports = {
-    register,
-    login
-};
+module.exports = { register, login };

@@ -1,55 +1,27 @@
 const authService = require("../services/authservices");
 
+async function register(req, res) {
+    res.status(201).json(await authService.register(req.body));
+}
 
-const register = async (req, res) => {
+async function login(req, res) {
+    const token = await authService.login(req.body);
+    res.cookie("token", token, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        maxAge: 60 * 60 * 1000
+    });
+    res.json({ message: "Login successful", token });
+}
 
-    try {
+function logout(req, res) {
+    res.clearCookie("token", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax"
+    });
+    res.json({ message: "Logged out" });
+}
 
-        const result = await authService.register(req.body);
-
-        res.status(201).json(result);
-
-    } catch (error) {
-
-        res.status(400).json({
-            message: error.message
-        });
-
-    }
-
-};
-
-
-const login = async (req, res) => {
-
-    try {
-
-        const result = await authService.login(req.body);
-
-        // Store JWT in an HTTP-only cookie
-        res.cookie("token", result.token, {
-            httpOnly: true,
-            secure: process.env.NODE_ENV === "production",
-            sameSite: "lax",
-            maxAge: 60 * 60 * 1000
-        });
-
-        res.status(200).json({
-            message: "Login successful"
-        });
-
-    } catch (error) {
-
-        res.status(401).json({
-            message: error.message
-        });
-
-    }
-
-};
-
-
-module.exports = {
-    register,
-    login
-};
+module.exports = { register, login, logout };
